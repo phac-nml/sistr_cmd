@@ -87,6 +87,46 @@ def get_antigen_name(qseqid):
         return qseqid.split('|')[-1]
 
 
+def antigen_factors(formula):
+    """
+    Split an antigen formula into its required and optional factors.
+
+    Factors in square brackets are optional (e.g. ``e,n,[x],z15``). A formula
+    that is wholly in brackets (e.g. ``[e,n,x]``) only says the phase may be
+    absent; once the gene is found, its factors are all required.
+
+    @type formula: str
+    @param formula: H1 or H2 antigen formula, e.g. ``e,n,x,[z15]``
+    @return: (set of required factors, set of optional factors)
+    """
+    f = formula.strip()
+    if f.startswith('[') and f.endswith(']') and f.count('[') == 1:
+        f = f[1:-1]
+    required = set()
+    optional = set()
+    for token in re.findall(r'\[[^\]]*\]|[^,\[\]]+', f):
+        if token.startswith('['):
+            optional.update(x.strip() for x in token[1:-1].split(',') if x.strip())
+        else:
+            required.add(token.strip())
+    return required, optional
+
+
+def antigen_matches_formula(antigen, formula):
+    """
+    Is an antigen called from its gene allele (e.g. ``e,n,x``) allowed by a
+    serovar's antigen formula (e.g. ``e,n,x,[z15]``)?
+
+    It is when the called antigen has every required factor of the formula and
+    no factor the formula does not list.
+    """
+    if not isinstance(antigen, str) or not isinstance(formula, str):
+        return False
+    called, _ = antigen_factors(antigen)
+    required, optional = antigen_factors(formula)
+    return required <= called <= (required | optional)
+
+
 def serovar_table():
     """
     Get the WHO 2007 Salmonella enterica serovar table with serogroup, H1 and
@@ -397,6 +437,33 @@ class SerovarPredictor:
         logging.debug('Serovar antigens for %s  are: %s %s:%s:%s', serovar,spp, sg, h1, h2, )
         return {'spp':spp,'sg':sg,'h1':h1,'h2':h2}
 
+    @staticmethod
+    def keep_exact_h2_matches(df, serovars, h2):
+        """
+        From a ``|``-separated list of serovars found through the H2 similarity
+        groups, keep those whose H2 formula matches the called H2 exactly.
+
+        The similarity groups widen the H2 call (e.g. ``e,n,x`` to the whole
+        ``e,n,x``/``e,n,z15`` group) so a near-miss allele call still finds its
+        serovar. When some candidates match the called H2 exactly, the widening
+        is not needed, and keeping it lets serovars that differ only by H2
+        (e.g. Chester ``e,n,x`` and Sandiego ``e,n,z15``) be decided by the
+        nearest cgMLST reference instead of by the H2 allele.
+
+        @return: the exact matches joined by ``|``, or the input unchanged when
+            none of the candidates matches exactly
+        """
+        names = serovars.split('|')
+        rows = df[df['Serovar'].isin(names)]
+        exact = set(rows['Serovar'][rows['H2'].apply(lambda f: antigen_matches_formula(h2, f))])
+        kept = [name for name in names if name in exact]
+        if not kept:
+            return serovars
+        if len(kept) < len(names):
+            logging.info('H2 %s matches %s exactly; not widened to its similarity group (%s)',
+                         h2, '|'.join(kept), serovars)
+        return '|'.join(kept)
+
     def predict_serovar_from_antigen_blast(self):
 
         if not self.serogroup or not self.h2 or not self.h1:
@@ -446,6 +513,8 @@ class SerovarPredictor:
         if not isinstance(h2, list):
             h2 = [h2]
         self.serovar = SerovarPredictor.get_serovar(df, sg, h1, h2, self.subspecies)
+        if self.serovar is not None and len(h2) > 1 and self.h2 not in (None, '-'):
+            self.serovar = SerovarPredictor.keep_exact_h2_matches(df, self.serovar, self.h2)
         if self.serovar is None:
             try:
                 spp_roman = spp_name_to_roman[self.subspecies]
