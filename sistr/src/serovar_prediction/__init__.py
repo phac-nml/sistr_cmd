@@ -93,7 +93,27 @@ def serovar_table():
     H2 antigen info as a Pandas DataFrame.
     @return: Pandas DataFrame of serovar table
     """
-    return pd.read_csv(SEROVAR_TABLE_PATH)
+    df = pd.read_csv(SEROVAR_TABLE_PATH)
+    return fix_serogroup_spellings(df)
+
+
+# Serogroup spellings in the WHO 2007 table that the wzx/wzy allele databases
+# never use. The O antigens of every affected row confirm the intended group:
+# 'l' rows are all O:16 (group I), 'Y1' rows all O:48 (group Y) and 'R ' rows
+# all O:40 (group R). Left as they are, these serovars can never be matched.
+SEROGROUP_SPELLING_FIXES = {'l': 'I', 'Y1': 'Y'}
+
+
+def fix_serogroup_spellings(df):
+    """
+    Correct serogroup spellings in the serovar table that cannot match a
+    wzx/wzy allele name (see SEROGROUP_SPELLING_FIXES and trailing spaces),
+    then drop rows that become exact duplicates (e.g. II 48:d:z6 is listed
+    once as Y and once as Y1).
+    """
+    df = df.copy()
+    df['Serogroup'] = df['Serogroup'].str.strip().replace(SEROGROUP_SPELLING_FIXES)
+    return df.drop_duplicates().reset_index(drop=True)
 
 
 class BlastAntigenGeneMixin:
